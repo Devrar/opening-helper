@@ -1,0 +1,92 @@
+import io
+import shutil
+
+import chess
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from sample_pgns import BLACK_REP
+
+client = TestClient(app)
+
+
+@pytest.fixture
+def rep_id():
+    r = client.post("/api/repertoires", files=[("files", ("my_sicilian.pgn", io.BytesIO(BLACK_REP.encode()), "text/plain"))])
+    assert r.status_code == 200, r.text
+    rid = r.json()["created"][0]["id"]
+    yield rid
+    client.delete(f"/api/repertoires/{rid}")
+
+
+def test_upload_and_get(rep_id):
+    r = client.get(f"/api/repertoires/{rep_id}").json()
+    assert r["name"] == "my sicilian"
+    assert r["color"] == "black"
+    assert r["lines"] == 4
+    assert len(r["tree"]["lines"]) == 4
+
+
+def test_upload_rejects_garbage():
+    r = client.post("/api/repertoires", files=[("files", ("x.pgn", io.BytesIO(b"hello"), "text/plain"))])
+    assert r.status_code == 400
+
+
+def test_patch_color(rep_id):
+    r = client.patch(f"/api/repertoires/{rep_id}", json={"color": "white"})
+    assert r.json()["color"] == "white"
+
+
+def test_training_flow(rep_id):
+    nxt = client.post("/api/training/next", json={"repertoire_ids": [rep_id]}).json()
+    assert nxt["color"] == "black" and nxt["pool_size"] == 4
+    r = client.post("/api/training/result", json={"repertoire_id": rep_id, "line_key": nxt["line_key"], "mistakes": 0})
+    assert r.status_code == 200
+    rep = client.get(f"/api/repertoires/{rep_id}").json()
+    assert rep["line_stats"][nxt["line_key"]]["streak"] == 1
+    assert rep["lines_seen"] == 1
+
+
+def test_explorer_unavailable_without_index():
+    assert client.get("/api/explorer/status").json()["available"] is False
+    r = client.get("/api/explorer/moves", params={"fen": chess.STARTING_FEN})
+    assert r.status_code == 503
+
+
+@pytest.mark.skipif(shutil.which("stockfish") is None, reason="stockfish not installed")
+def test_engine_analyse_and_check(rep_id):
+    r = client.post("/api/engine/analyse", json={"fen": chess.STARTING_FEN, "depth": 8, "multipv": 2}).json()
+    assert len(r["lines"]) == 2 and r["lines"][0]["pv_san"]
+    job = client.post(f"/api/repertoires/{rep_id}/check", json={"depth": 8}).json()
+    import time
+    for _ in range(200):
+        state = client.get(f"/api/check-jobs/{job['id']}").json()
+        if state["status"] != "running":
+            break
+        time.sleep(0.1)
+    assert state["status"] == "done", state
+    assert state["done"] == state["total"]
+    # every non-root node gets a verdict
+    some = next(v for v in state["results"].values() if "loss" in v)
+    assert some["loss"] >= 0
+
+
+@pytest.mark.skipif(shutil.which("stockfish") is None, reason="stockfish not installed")
+def test_check_flags_blunder():
+    pgn = '[Event "x"]\n\n1. e4 e5 2. Nf3 (2. Bc4 Nc6) 2... Qh4 3. Nxh4 *'
+    r = client.post("/api/repertoires", data={"color": "black"},
+                    files=[("files", ("bad.pgn", io.BytesIO(pgn.encode()), "text/plain"))])
+    rid = r.json()["created"][0]["id"]
+    rep = client.get(f"/api/repertoires/{rid}").json()
+    qh4 = next(n["id"] for n in rep["tree"]["nodes"] if n["san"] == "Qh4")
+    job = client.post(f"/api/repertoires/{rid}/check", json={"depth": 10}).json()
+    import time
+    for _ in range(300):
+        state = client.get(f"/api/check-jobs/{job['id']}").json()
+        if state["status"] != "running":
+            break
+        time.sleep(0.1)
+    verdict = state["results"][str(qh4)]
+    assert verdict["flag"] == "blunder" and verdict["mover"] == "black", verdict
+    client.delete(f"/api/repertoires/{rid}")

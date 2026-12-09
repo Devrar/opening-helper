@@ -1,0 +1,117 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel
+
+from ..pgn_tree import PgnError, parse_pgn
+from ..storage import get_storage, tree_for
+
+router = APIRouter(prefix="/api/repertoires", tags=["repertoires"])
+
+Color = Literal["white", "black"]
+
+
+def _summary(row, stats: dict | None = None) -> dict:
+    tree = tree_for(row)
+    lines = tree.lines()
+    stats = stats if stats is not None else get_storage().line_stats(row["id"])
+    keys = {l.key for l in lines}
+    seen = [s for k, s in stats.items() if k in keys and s["attempts"] > 0]
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "filename": row["filename"],
+        "color": row["color"],
+        "created_at": row["created_at"],
+        "lines": len(lines),
+        "positions": len(tree.nodes),
+        "lines_seen": len(seen),
+        "lines_mastered": sum(1 for s in seen if s["streak"] >= 3),
+        "attempts": sum(s["attempts"] for s in seen),
+    }
+
+
+def _get_row(rid: int):
+    row = get_storage().get_repertoire(rid)
+    if row is None:
+        raise HTTPException(404, "repertoire not found")
+    return row
+
+
+@router.get("")
+def list_repertoires() -> list[dict]:
+    return [_summary(r) for r in get_storage().list_repertoires()]
+
+
+@router.post("")
+async def upload(
+    files: list[UploadFile] = File(...),
+    color: Color | None = Form(None),
+) -> dict:
+    created, errors = [], []
+    storage = get_storage()
+    for f in files:
+        raw = await f.read()
+        text = raw.decode("utf-8", errors="replace").lstrip("﻿")
+        try:
+            tree = parse_pgn(text)
+        except PgnError as exc:
+            errors.append({"filename": f.filename, "error": str(exc)})
+            continue
+        name = Path(f.filename or "Repertoire").stem.replace("_", " ")
+        rid = storage.add_repertoire(name, f.filename, color or tree.guess_color(), text)
+        created.append({**_summary(storage.get_repertoire(rid)), "warnings": tree.warnings})
+    if not created and errors:
+        raise HTTPException(400, {"errors": errors})
+    return {"created": created, "errors": errors}
+
+
+@router.get("/{rid}")
+def get_repertoire(rid: int) -> dict:
+    row = _get_row(rid)
+    stats = get_storage().line_stats(rid)
+    tree = tree_for(row)
+    return {
+        **_summary(row, stats),
+        "tree": tree.to_dict(),
+        "line_stats": {
+            k: {"attempts": s["attempts"], "perfect": s["perfect"], "mistakes": s["mistakes"],
+                "streak": s["streak"], "last_seen": s["last_seen"]}
+            for k, s in stats.items()
+        },
+    }
+
+
+class RepertoirePatch(BaseModel):
+    name: str | None = None
+    color: Color | None = None
+
+
+@router.patch("/{rid}")
+def update_repertoire(rid: int, patch: RepertoirePatch) -> dict:
+    _get_row(rid)
+    get_storage().update_repertoire(rid, patch.name, patch.color)
+    return _summary(_get_row(rid))
+
+
+@router.delete("/{rid}")
+def delete_repertoire(rid: int) -> dict:
+    _get_row(rid)
+    get_storage().delete_repertoire(rid)
+    return {"ok": True}
+
+
+@router.post("/{rid}/reset-stats")
+def reset_stats(rid: int) -> dict:
+    _get_row(rid)
+    get_storage().reset_stats(rid)
+    return {"ok": True}
+
+
+@router.get("/{rid}/pgn", response_class=PlainTextResponse)
+def download_pgn(rid: int) -> str:
+    return _get_row(rid)["pgn"]
