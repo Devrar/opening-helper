@@ -194,6 +194,9 @@ export const api = {
   },
   updateRepertoire: (id: number, patch: { name?: string; color?: Color }) =>
     request<RepertoireSummary>(`/api/repertoires/${id}`, json('PATCH', patch)),
+  createRepertoire: (name: string, color: Color) =>
+    request<RepertoireSummary>('/api/repertoires/new', json('POST', { name, color })),
+  saveTree: (id: number, tree: { roots: unknown[] }) => request<Repertoire>(`/api/repertoires/${id}/tree`, json('PUT', tree)),
   deleteRepertoire: (id: number) => request<{ ok: boolean }>(`/api/repertoires/${id}`, { method: 'DELETE' }),
   resetStats: (id: number) => request<{ ok: boolean }>(`/api/repertoires/${id}/reset-stats`, { method: 'POST' }),
 

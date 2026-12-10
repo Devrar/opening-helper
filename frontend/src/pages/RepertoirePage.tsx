@@ -4,33 +4,127 @@ import { Board, type BoardArrow } from '../components/Board'
 import { EnginePanel } from '../components/EnginePanel'
 import { ExplorerPanel } from '../components/ExplorerPanel'
 import { MoveTree } from '../components/MoveTree'
-import { formatLine, formatScore, moveFromUci, tryMove, type PlayedMove } from '../lib/chess'
+import { formatLine, formatScore, moveFromUci, NAG, tryMove, type PlayedMove } from '../lib/chess'
 import { navigate } from '../lib/router'
+import {
+  addMoveChecked, deleteAfter, deleteFrom, findPath, isAlive, moveUp, pathOf, promoteToMain, rebase, setComment, toggleNag,
+  toPayload,
+  type EditTree,
+} from '../lib/treeEdit'
 
 type SideTab = 'explorer' | 'engine' | 'check'
+type SaveState = 'saved' | 'pending' | 'saving' | 'error'
 
-export function RepertoirePage({ id, initialNode }: { id: number; initialNode: number | null }) {
+const MOVE_NAG_BUTTONS = [1, 2, 3, 4, 5, 6]
+const POSITION_NAG_BUTTONS = [10, 14, 15, 16, 17, 13]
+
+export function RepertoirePage({ id, initialNode, startEditing }: { id: number; initialNode: number | null; startEditing: boolean }) {
   const [rep, setRep] = useState<Repertoire | null>(null)
+  const [tree, setTree] = useState<EditTree | null>(null) // working copy, autosaved
   const [error, setError] = useState<string | null>(null)
   const [current, setCurrent] = useState(initialNode ?? 0)
-  const [extra, setExtra] = useState<PlayedMove[]>([]) // moves played beyond the repertoire
+  const [extra, setExtra] = useState<PlayedMove[]>([]) // moves played beyond the repertoire (view mode)
   const [orientation, setOrientation] = useState<Color>('white')
   const [tab, setTab] = useState<SideTab>('explorer')
   const [engineArrows, setEngineArrows] = useState<BoardArrow[]>([])
   const [checks, setChecks] = useState<Record<string, CheckResult>>({})
+  const [checkVersion, setCheckVersion] = useState(0)
+  const [editMode, setEditMode] = useState(startEditing)
+  const [undo, setUndo] = useState<EditTree[]>([])
+  const [dirty, setDirty] = useState(0) // bumps on every edit; triggers the autosave
+  const [saveState, setSaveState] = useState<SaveState>('saved')
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [menu, setMenu] = useState<{ id: number; x: number; y: number } | null>(null)
+
+  // Refs so the async save can see the latest state.
+  const treeRef = useRef<EditTree | null>(null)
+  const currentRef = useRef(current)
+  const dirtyRef = useRef(0)
+  treeRef.current = tree
+  currentRef.current = current
+  dirtyRef.current = dirty
 
   const load = useCallback(() => {
     api.getRepertoire(id).then(
       (r) => {
         setRep(r)
+        setTree({ nodes: r.tree.nodes, roots: r.tree.roots })
         setOrientation(r.color)
+        if (r.lines === 0) setEditMode(true) // nothing to look at yet: start building
       },
       (e: Error) => setError(e.message),
     )
   }, [id])
   useEffect(load, [load])
 
-  const nodes = rep?.tree.nodes
+  // ---- editing --------------------------------------------------------
+  const apply = useCallback((op: (t: EditTree) => EditTree, select?: (t: EditTree) => number) => {
+    const t = treeRef.current
+    if (!t) return
+    const next = op(t)
+    if (next === t) return
+    setUndo((u) => [...u.slice(-99), t])
+    setTree(next)
+    setExtra([])
+    setCurrent(select ? select(next) : isAlive(next, currentRef.current) ? currentRef.current : findPath(next, pathOf(t, currentRef.current)))
+    setSaveState('pending')
+    setDirty((d) => d + 1)
+  }, [])
+
+  const doUndo = useCallback(() => {
+    setUndo((u) => {
+      if (!u.length) return u
+      const prev = u[u.length - 1]
+      const t = treeRef.current!
+      setTree(prev)
+      setCurrent(findPath(prev, pathOf(t, currentRef.current)))
+      setSaveState('pending')
+      setDirty((d) => d + 1)
+      return u.slice(0, -1)
+    })
+  }, [])
+
+  // Autosave shortly after the last edit.
+  useEffect(() => {
+    if (!dirty) return
+    const timer = setTimeout(() => {
+      const version = dirty
+      const snapshot = treeRef.current
+      if (!snapshot) return
+      setSaveState('saving')
+      api.saveTree(id, toPayload(snapshot)).then(
+        (r) => {
+          if (dirtyRef.current !== version) return // newer edits: the next save will catch up
+          const fresh = { nodes: r.tree.nodes, roots: r.tree.roots }
+          const path = pathOf(treeRef.current!, currentRef.current)
+          setRep(r)
+          setTree(fresh)
+          setCurrent(findPath(fresh, path))
+          setSaveState('saved')
+          setSaveError(null)
+          // Node ids changed: old Stockfish results no longer line up.
+          setChecks({})
+          localStorage.removeItem(`check-job-${id}`)
+          setCheckVersion((v) => v + 1)
+        },
+        (e: Error) => {
+          setSaveState('error')
+          setSaveError(e.message)
+        },
+      )
+    }, 500)
+    return () => clearTimeout(timer)
+  }, [dirty, id])
+
+  useEffect(() => {
+    if (saveState === 'saved') return
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault()
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [saveState])
+
+  // ---- navigation ------------------------------------------------------
+  const nodes = tree?.nodes
   const node = nodes?.[current]
   const fen = extra.length ? extra[extra.length - 1].fen : node?.fen
 
@@ -52,31 +146,100 @@ export function RepertoirePage({ id, initialNode }: { id: number; initialNode: n
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || document.querySelector('.modal')) return
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault()
+        doUndo()
+        return
+      }
       if (e.key === 'ArrowLeft') goBack()
       if (e.key === 'ArrowRight') goForward()
       if (e.key === 'f') setOrientation((o) => (o === 'white' ? 'black' : 'white'))
+      if (e.key === 'Escape') setMenu(null)
+      if (editMode && e.key === 'Delete' && !extra.length) {
+        const from = treeRef.current!
+        const id = currentRef.current
+        apply((t) => {
+          const real = rebase(from, id, t)
+          return real < 0 ? t : deleteFrom(t, real)
+        })
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [goBack, goForward])
+  }, [goBack, goForward, doUndo, apply, editMode, extra.length])
 
-  const play = (mv: PlayedMove) => {
+  useEffect(() => {
+    if (!menu) return
+    const close = () => setMenu(null)
+    window.addEventListener('click', close)
+    window.addEventListener('scroll', close, true)
+    return () => {
+      window.removeEventListener('click', close)
+      window.removeEventListener('scroll', close, true)
+    }
+  }, [menu])
+
+  // Every edit names its target by a node id of the tree it was rendered from (`tree`).
+  // `at` re-finds that position by its move sequence in the tree the edit is applied to,
+  // so an autosave that renumbers nodes in between can never redirect an edit.
+  const at = (id: number, op: (t: EditTree, id: number) => EditTree) => (t: EditTree) => {
+    const real = tree ? rebase(tree, id, t) : -1
+    return real < 0 ? t : op(t, real)
+  }
+  const applyAt = (id: number, op: (t: EditTree, id: number) => EditTree) => apply(at(id, op))
+
+  const play = (mv: PlayedMove): boolean => {
     if (!extra.length && node) {
       const child = node.children.find((c) => nodes![c].uci === mv.uci)
       if (child !== undefined) {
         setCurrent(child)
-        return
+        return true
+      }
+      if (editMode && tree) {
+        const from = tree
+        const parent = current
+        const fenBefore = node.fen
+        let newId = -1
+        apply((t) => {
+          const r = addMoveChecked(t, rebase(from, parent, t), mv, fenBefore)
+          if (!r) return t // position no longer in the tree: refuse rather than attach elsewhere
+          newId = r.id
+          return r.tree
+        }, () => newId)
+        return newId >= 0
       }
     }
     setExtra((e) => [...e, mv])
+    return true
+  }
+
+  const addExtraToRepertoire = () => {
+    if (!tree || !node) return
+    const from = tree
+    const moves = extra
+    const start = current
+    let last = -1
+    apply((t) => {
+      let cur = t
+      let parent = rebase(from, start, t)
+      let fenBefore = node.fen
+      for (const mv of moves) {
+        const r = addMoveChecked(cur, parent, mv, fenBefore)
+        if (!r) return t
+        cur = r.tree
+        parent = r.id
+        fenBefore = mv.fen
+      }
+      last = parent
+      return cur
+    }, () => last)
   }
 
   const onMove = (from: string, to: string) => {
     if (!fen) return false
     const mv = tryMove(fen, from, to)
     if (!mv) return false
-    play(mv)
-    return true
+    return play(mv)
   }
 
   const lastUci = extra.length ? extra[extra.length - 1].uci : node?.uci
@@ -89,7 +252,11 @@ export function RepertoirePage({ id, initialNode }: { id: number; initialNode: n
   }, [nodes, current])
 
   if (error) return <div className="page"><p className="error">{error}</p></div>
-  if (!rep || !node || !fen) return <div className="page"><p className="muted">Loading…</p></div>
+  if (!rep || !tree || !node || !fen) return <div className="page"><p className="muted">Loading…</p></div>
+
+  const isRoot = node.parent === null
+  const isVariationStart = !isRoot && nodes![node.parent!].children[0] !== current
+  const emptyTree = tree.roots.every((r) => tree.nodes[r].children.length === 0)
 
   return (
     <div className="page browse">
@@ -103,7 +270,7 @@ export function RepertoirePage({ id, initialNode }: { id: number; initialNode: n
           arrows={tab === 'engine' ? engineArrows : []}
         />
         <div className="nav-buttons">
-          <button onClick={() => select(rep.tree.roots[0])} aria-label="Start">⏮</button>
+          <button onClick={() => select(tree.roots[0])} aria-label="Start">⏮</button>
           <button onClick={goBack} aria-label="Back">◀</button>
           <button onClick={goForward} aria-label="Forward">▶</button>
           <button onClick={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))} title="Flip board (F)">⇅</button>
@@ -111,7 +278,8 @@ export function RepertoirePage({ id, initialNode }: { id: number; initialNode: n
         {extra.length > 0 && (
           <p className="off-book">
             Outside your repertoire: {formatLine(node.fen, extra.map((m) => m.san))}{' '}
-            <button className="link-btn" onClick={() => setExtra([])}>back to repertoire</button>
+            <button className="link-btn" onClick={addExtraToRepertoire}>add to repertoire</button>{' · '}
+            <button className="link-btn" onClick={() => setExtra([])}>back</button>
           </p>
         )}
       </div>
@@ -120,26 +288,39 @@ export function RepertoirePage({ id, initialNode }: { id: number; initialNode: n
         <div className="panel">
           <div className="rep-head">
             <h2>{rep.name}</h2>
-            <div className="segmented small" role="group" aria-label="Side">
-              {(['white', 'black'] as Color[]).map((c) => (
-                <button
-                  key={c}
-                  className={rep.color === c ? 'active' : ''}
-                  onClick={async () => {
-                    await api.updateRepertoire(rep.id, { color: c })
-                    load()
-                  }}
-                >
-                  <span className={`piece-dot ${c}`} /> {c}
-                </button>
-              ))}
+            <div className="rep-head-right">
+              <SaveIndicator state={saveState} error={saveError} onReload={() => {
+                setUndo([])
+                setSaveState('saved')
+                setSaveError(null)
+                setExtra([])
+                load()
+              }} />
+              <div className="segmented small" role="group" aria-label="Side">
+                {(['white', 'black'] as Color[]).map((c) => (
+                  <button
+                    key={c}
+                    className={rep.color === c ? 'active' : ''}
+                    onClick={async () => {
+                      const r = await api.updateRepertoire(rep.id, { color: c })
+                      setRep({ ...rep, color: r.color })
+                    }}
+                  >
+                    <span className={`piece-dot ${c}`} /> {c}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
           <div className="card-actions">
-            <button className="primary" onClick={() => navigate(`/train?reps=${rep.id}`)}>Train all</button>
+            <button className={editMode ? 'primary' : ''} onClick={() => setEditMode((m) => !m)} aria-pressed={editMode}
+              title="In edit mode, moves you play on the board are added to the repertoire">
+              ✎ {editMode ? 'Editing' : 'Edit'}
+            </button>
+            <button onClick={() => navigate(`/train?reps=${rep.id}`)} disabled={rep.lines === 0}>Train all</button>
             <button
               onClick={() => navigate(`/train?reps=${rep.id}&node=${current}`)}
-              disabled={current === rep.tree.roots[0]}
+              disabled={isRoot || saveState !== 'saved'}
               title="Only lines that go through the selected move"
             >
               Train this branch
@@ -148,14 +329,35 @@ export function RepertoirePage({ id, initialNode }: { id: number; initialNode: n
               Download PGN
             </a>
           </div>
-          <MoveTree
-            nodes={rep.tree.nodes}
-            roots={rep.tree.roots}
-            current={extra.length ? -1 : current}
-            onSelect={select}
-            checks={checks}
-            userColor={rep.color}
-          />
+
+          {editMode && (
+            <EditToolbar
+              key={JSON.stringify(pathOf(tree, current))}
+              tree={tree}
+              current={current}
+              canUndo={undo.length > 0}
+              isRoot={isRoot}
+              isVariationStart={isVariationStart}
+              edit={(op) => applyAt(current, op)}
+              onUndo={doUndo}
+            />
+          )}
+
+          {emptyTree ? (
+            <p className="muted empty-hint">
+              No moves yet. {editMode ? 'Play moves on the board to build your repertoire; play a different move at any point to add a variation.' : 'Turn on Edit to add moves.'}
+            </p>
+          ) : (
+            <MoveTree
+              nodes={tree.nodes}
+              roots={tree.roots}
+              current={extra.length ? -1 : current}
+              onSelect={select}
+              onContextMenu={(mid, x, y) => setMenu({ id: mid, x, y })}
+              checks={checks}
+              userColor={rep.color}
+            />
+          )}
         </div>
 
         <div className="panel side-tabs">
@@ -175,9 +377,140 @@ export function RepertoirePage({ id, initialNode }: { id: number; initialNode: n
         )}
         {tab === 'engine' && <EnginePanel fen={fen} onArrows={setEngineArrows} />}
         {tab === 'check' && (
-          <CheckPanel rep={rep} linePath={pathToCurrent} onResults={setChecks} onSelect={select} />
+          <CheckPanel key={checkVersion} rep={rep} linePath={pathToCurrent} onResults={setChecks} onSelect={select}
+            disabled={saveState !== 'saved'} />
         )}
       </div>
+
+      {menu && (
+        <div
+          className="context-menu"
+          style={{ left: Math.min(menu.x, window.innerWidth - 240), top: Math.min(menu.y, window.innerHeight - 320) }} role="menu" onClick={(e) => e.stopPropagation()}>
+          {(() => {
+            const n = tree.nodes[menu.id]
+            const parent = n.parent !== null ? tree.nodes[n.parent] : null
+            const inVariation = (() => {
+              for (let c = menu.id; tree.nodes[c].parent !== null; c = tree.nodes[c].parent!) {
+                if (tree.nodes[tree.nodes[c].parent!].children[0] !== c) return true
+              }
+              return false
+            })()
+            const item = (label: string, op: (t: EditTree, id: number) => EditTree, enabled = true) => (
+              <button role="menuitem" disabled={!enabled} onClick={() => { applyAt(menu.id, op); setMenu(null) }}>
+                {label}
+              </button>
+            )
+            return (
+              <>
+                <div className="menu-title">{n.san}</div>
+                {item('Promote to main line', promoteToMain, inVariation)}
+                {item('Move variation up', moveUp, !!parent && parent.children.indexOf(menu.id) > 0)}
+                {item('Delete from here', deleteFrom)}
+                {item('Delete moves after this', deleteAfter, n.children.length > 0)}
+                <hr />
+                <div className="menu-nags">
+                  {MOVE_NAG_BUTTONS.map((g) => (
+                    <button key={g} className={n.nags.includes(g) ? 'active' : ''} onClick={() => { applyAt(menu.id, (t, i) => toggleNag(t, i, g)); setMenu(null) }}>
+                      {NAG[g]}
+                    </button>
+                  ))}
+                </div>
+                <button role="menuitem" onClick={() => { setEditMode(true); setMenu(null) }}>Edit comment…</button>
+              </>
+            )
+          })()}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function SaveIndicator({ state, error, onReload }: { state: SaveState; error: string | null; onReload: () => void }) {
+  if (state === 'saved') return <span className="save-state muted small">Saved</span>
+  if (state === 'error')
+    return (
+      <span className="save-state error small" title={error ?? ''}>
+        Not saved: {error}{' '}
+        <button className="link-btn" onClick={onReload}>reload saved version</button>
+      </span>
+    )
+  return <span className="save-state muted small">Saving…</span>
+}
+
+function EditToolbar({
+  tree, current, canUndo, isRoot, isVariationStart, edit, onUndo,
+}: {
+  tree: EditTree
+  current: number
+  canUndo: boolean
+  isRoot: boolean
+  isVariationStart: boolean
+  /** Apply an edit to the selected move (receives that move's id in the tree being edited). */
+  edit: (op: (t: EditTree, id: number) => EditTree) => void
+  onUndo: () => void
+}) {
+  const node = tree.nodes[current]
+  const [comment, setCommentText] = useState(node.comments.join(' '))
+  const commit = () => {
+    if (comment.trim() !== node.comments.join(' ').trim()) edit((t, i) => setComment(t, i, comment))
+  }
+  const label = isRoot ? 'Start position' : `${node.ply % 2 === 1 ? `${Math.ceil(node.ply / 2)}.` : `${node.ply / 2}…`} ${node.san}`
+  return (
+    <div className="edit-toolbar">
+      <p className="small muted">
+        Play moves on the board to add them after the selected move. Right-click a move for more options.
+        Changes are saved automatically.
+      </p>
+      <div className="edit-row">
+        <b className="edit-current">{label}</b>
+        {!isRoot && (
+          <>
+            <button onClick={() => edit(deleteFrom)} title="Delete this move and everything after it (Del)">
+              Delete from here
+            </button>
+            <button onClick={() => edit(deleteAfter)} disabled={!node.children.length}>
+              Delete after
+            </button>
+            <button onClick={() => edit(promoteToMain)} title="Make this variation the main line">
+              Promote
+            </button>
+            <button onClick={() => edit(moveUp)} disabled={!isVariationStart}>
+              Move up
+            </button>
+          </>
+        )}
+        <button onClick={onUndo} disabled={!canUndo} title="Undo (Ctrl+Z)">↶ Undo</button>
+      </div>
+      {!isRoot && (
+        <div className="edit-row nag-row" role="group" aria-label="Annotations">
+          {MOVE_NAG_BUTTONS.map((g) => (
+            <button key={g} className={node.nags.includes(g) ? 'nag active' : 'nag'} onClick={() => edit((t, i) => toggleNag(t, i, g))}>
+              {NAG[g]}
+            </button>
+          ))}
+          <span className="nag-sep" />
+          {POSITION_NAG_BUTTONS.map((g) => (
+            <button key={g} className={node.nags.includes(g) ? 'nag active' : 'nag'} onClick={() => edit((t, i) => toggleNag(t, i, g))}>
+              {NAG[g]}
+            </button>
+          ))}
+        </div>
+      )}
+      <textarea
+        className="comment-input"
+        placeholder={isRoot ? 'Comment on the whole repertoire…' : 'Comment on this move…'}
+        value={comment}
+        rows={2}
+        onChange={(e) => setCommentText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault()
+            commit()
+            ;(e.target as HTMLTextAreaElement).blur()
+          }
+        }}
+      />
     </div>
   )
 }
@@ -187,11 +520,14 @@ function CheckPanel({
   linePath,
   onResults,
   onSelect,
+  disabled,
 }: {
   rep: Repertoire
   linePath: number[]
   onResults: (r: Record<string, CheckResult>) => void
   onSelect: (id: number) => void
+  /** Unsaved edits: node ids are about to change, so don't start a check yet. */
+  disabled: boolean
 }) {
   const storageKey = `check-job-${rep.id}`
   const [depth, setDepth] = useState(18)
@@ -269,10 +605,10 @@ function CheckPanel({
             ))}
           </select>
         </label>
-        <button className="primary" disabled={running} onClick={() => start()}>
+        <button className="primary" disabled={running || disabled} onClick={() => start()}>
           Check whole repertoire ({rep.positions} positions)
         </button>
-        <button disabled={running || linePath.length < 2} onClick={() => start(linePath)}>
+        <button disabled={running || disabled || linePath.length < 2} onClick={() => start(linePath)}>
           Check line to current move
         </button>
         {running && job && (

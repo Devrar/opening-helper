@@ -38,7 +38,8 @@ export function ExplorerPanel({ fen, onPlayMove, repertoireMoves = [] }: Props) 
   const [openGame, setOpenGame] = useState<number | null>(null)
   const status = useAsync(() => api.explorerStatus(), 'status')
 
-  if (status.data && !status.data.available) {
+  if (!status.data) return <div className="panel explorer"><p className="muted">{status.error ? status.error.message : 'Loading…'}</p></div>
+  if (!status.data.available) {
     return (
       <div className="panel explorer">
         <h3>Opening explorer</h3>
@@ -59,12 +60,12 @@ export function ExplorerPanel({ fen, onPlayMove, repertoireMoves = [] }: Props) 
             {t === 'moves' ? 'Moves' : t === 'history' ? 'History' : 'Key games'}
           </button>
         ))}
-        {status.data?.stale && <span className="badge warn" title="The SCID database changed since the index was built">index outdated</span>}
+        {status.data.stale && <span className="badge warn" title="The SCID database changed since the index was built">index outdated</span>}
       </div>
       {tab === 'moves' && <MovesTab fen={fen} onPlayMove={onPlayMove} repertoireMoves={repertoireMoves} />}
       {tab === 'history' && <HistoryTab fen={fen} />}
       {tab === 'games' && <GamesTab fen={fen} onOpen={setOpenGame} />}
-      {status.data?.max_ply ? (
+      {status.data.max_ply ? (
         <p className="muted small foot">
           {fmt(status.data.games_indexed ?? 0)} games indexed · first {status.data.max_ply / 2} moves of each game
         </p>

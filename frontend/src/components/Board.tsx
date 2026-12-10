@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from 'react'
+import { useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Chessboard } from 'react-chessboard'
 import { legalTargets, pieceColorAt, turnOf } from '../lib/chess'
 
@@ -35,6 +35,10 @@ export function Board({ fen, orientation = 'white', onMove, lastMove, arrows, sq
     setSelected(null)
   }
   const interactive = !!onMove
+  // react-chessboard keeps the drop handler from when the drag started; always call the latest one,
+  // otherwise a re-render during a drag (e.g. an autosave) makes the drop act on stale state.
+  const onMoveRef = useRef(onMove)
+  onMoveRef.current = onMove
   const toMove = turnOf(fen)
 
   const styles = useMemo(() => {
@@ -53,7 +57,7 @@ export function Board({ fen, orientation = 'white', onMove, lastMove, arrows, sq
   const onSquareClick = ({ square }: { square: string }) => {
     if (!interactive) return
     if (selected && selected !== square && legalTargets(fen, selected).includes(square)) {
-      onMove!(selected, square)
+      onMoveRef.current?.(selected, square)
       setSelected(null)
       return
     }
@@ -82,8 +86,9 @@ export function Board({ fen, orientation = 'white', onMove, lastMove, arrows, sq
           canDragPiece: ({ piece }) => interactive && (piece.pieceType[0] === 'w') === (toMove === 'white'),
           onPieceDrop: ({ sourceSquare, targetSquare }) => {
             setSelected(null)
-            if (!onMove || !targetSquare || sourceSquare === targetSquare) return false
-            return onMove(sourceSquare, targetSquare)
+            const handler = onMoveRef.current
+            if (!handler || !targetSquare || sourceSquare === targetSquare) return false
+            return handler(sourceSquare, targetSquare)
           },
           onSquareClick,
         }}

@@ -162,7 +162,9 @@ class RepertoireTree:
         }
 
 
-def parse_pgn(text: str) -> RepertoireTree:
+def parse_pgn(text: str, allow_empty: bool = False) -> RepertoireTree:
+    """Parse PGN text. With ``allow_empty`` a file without moves gives a tree with
+    just the starting position (a repertoire created in the app and not filled yet)."""
     tree = RepertoireTree()
     stream = io.StringIO(text)
     games = 0
@@ -180,9 +182,62 @@ def parse_pgn(text: str) -> RepertoireTree:
             tree.warnings.append(f"{chapter}: {msg}" if chapter not in ("", "?") else msg)
         tree.add_game(game)
         games += 1
+    if allow_empty:
+        if not tree.roots:
+            tree._root_for(chess.Board())
+        return tree
     if games == 0 or not tree.lines():
         raise PgnError("no moves found in PGN")
     return tree
+
+
+def tree_to_pgn(payload: dict, event: str) -> str:
+    """Build PGN from an edited tree.
+
+    ``payload`` is ``{"roots": [root, ...]}`` where a root is
+    ``{"fen", "comments", "children"}`` and every move node is
+    ``{"uci", "comments", "nags", "children"}``; children[0] is the main line.
+    Each root becomes one game. Raises PgnError on an illegal move.
+    """
+    games = []
+    for root in payload.get("roots", []):
+        game = chess.pgn.Game()
+        fen = root.get("fen") or chess.STARTING_FEN
+        try:
+            board = chess.Board(fen)
+        except ValueError as exc:
+            raise PgnError(f"invalid FEN: {fen}") from exc
+        if fen != chess.STARTING_FEN:
+            game.setup(board)
+        game.headers["Event"] = event
+        game.comments = [c for c in root.get("comments", []) if c.strip()]
+        _add_children(game, board, root.get("children", []), depth=0)
+        games.append(str(game))
+    if not games:
+        game = chess.pgn.Game()
+        game.headers["Event"] = event
+        games.append(str(game))
+    return "\n\n".join(games) + "\n"
+
+
+def _add_children(pgn_node: chess.pgn.GameNode, board: chess.Board, children: list[dict], depth: int) -> None:
+    if depth > 600:
+        raise PgnError("line too deep")
+    for child in children:
+        try:
+            move = chess.Move.from_uci(child["uci"])
+        except (KeyError, ValueError) as exc:
+            raise PgnError(f"bad move: {child.get('uci')!r}") from exc
+        if move not in board.legal_moves:
+            raise PgnError(f"illegal move {child['uci']} in {board.fen()}")
+        node = pgn_node.add_variation(
+            move,
+            comment=[c for c in child.get("comments", []) if c.strip()],
+            nags=[int(n) for n in child.get("nags", []) if 0 < int(n) < 256],
+        )
+        board.push(move)
+        _add_children(node, board, child.get("children", []), depth + 1)
+        board.pop()
 
 
 def user_moves_in_line(tree: RepertoireTree, line: Line, color: str) -> int:

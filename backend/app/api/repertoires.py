@@ -5,9 +5,9 @@ from typing import Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from ..pgn_tree import PgnError, parse_pgn
+from ..pgn_tree import PgnError, parse_pgn, tree_to_pgn
 from ..storage import get_storage, tree_for
 
 router = APIRouter(prefix="/api/repertoires", tags=["repertoires"])
@@ -68,6 +68,40 @@ async def upload(
     if not created and errors:
         raise HTTPException(400, {"errors": errors})
     return {"created": created, "errors": errors}
+
+
+class NewRepertoire(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    color: Color
+
+
+@router.post("/new")
+def create_empty(req: NewRepertoire) -> dict:
+    """A repertoire with no moves yet, to be built on the board."""
+    storage = get_storage()
+    name = req.name.strip()
+    pgn = tree_to_pgn({"roots": []}, name)
+    rid = storage.add_repertoire(name, f"{name}.pgn", req.color, pgn)
+    return _summary(storage.get_repertoire(rid))
+
+
+class TreePayload(BaseModel):
+    roots: list[dict]
+
+
+@router.put("/{rid}/tree")
+def save_tree(rid: int, payload: TreePayload) -> dict:
+    """Replace the repertoire's moves with an edited tree (regenerates its PGN).
+
+    Training stats are keyed by move sequence, so lines that still exist keep them.
+    """
+    row = _get_row(rid)
+    try:
+        pgn = tree_to_pgn(payload.model_dump(), row["name"])
+    except PgnError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    get_storage().set_pgn(rid, pgn)
+    return get_repertoire(rid)
 
 
 @router.get("/{rid}")

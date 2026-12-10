@@ -24,11 +24,14 @@ export function RepertoiresPage() {
     <div className="page">
       <div className="page-head">
         <h1>Your repertoires</h1>
-        {selected.size > 0 && (
-          <button className="primary" onClick={() => navigate(`/train?reps=${[...selected].join(',')}`)}>
-            Train {selected.size} selected
-          </button>
-        )}
+        <div className="card-actions">
+          {selected.size > 0 && (
+            <button className="primary" onClick={() => navigate(`/train?reps=${[...selected].join(',')}`)}>
+              Train {selected.size} selected
+            </button>
+          )}
+          <NewRepertoire />
+        </div>
       </div>
       <Upload onUploaded={reload} />
       {error && <p className="error">{error}</p>}
@@ -39,6 +42,46 @@ export function RepertoiresPage() {
         ))}
       </div>
     </div>
+  )
+}
+
+function NewRepertoire() {
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState('')
+  const [color, setColor] = useState<Color>('white')
+  const [error, setError] = useState<string | null>(null)
+
+  const create = async () => {
+    if (!name.trim()) return
+    try {
+      const r = await api.createRepertoire(name.trim(), color)
+      navigate(`/rep/${r.id}?edit=1`)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  if (!open) return <button onClick={() => setOpen(true)}>+ New repertoire</button>
+  return (
+    <form
+      className="new-rep"
+      onSubmit={(e) => {
+        e.preventDefault()
+        create()
+      }}
+    >
+      <input type="text" placeholder="Name, e.g. London System" value={name} autoFocus onChange={(e) => setName(e.target.value)} />
+      <div className="segmented small" role="group" aria-label="Side">
+        {(['white', 'black'] as Color[]).map((c) => (
+          <button type="button" key={c} className={color === c ? 'active' : ''} onClick={() => setColor(c)}>
+            <span className={`piece-dot ${c}`} /> {c}
+          </button>
+        ))}
+      </div>
+      <button type="submit" className="primary" disabled={!name.trim()}>Create</button>
+      <button type="button" className="ghost" onClick={() => setOpen(false)}>Cancel</button>
+      {error && <span className="error small">{error}</span>}
+    </form>
   )
 }
 

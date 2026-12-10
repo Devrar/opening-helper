@@ -90,3 +90,33 @@ def test_check_flags_blunder():
     verdict = state["results"][str(qh4)]
     assert verdict["flag"] == "blunder" and verdict["mover"] == "black", verdict
     client.delete(f"/api/repertoires/{rid}")
+
+
+def test_create_empty_and_save_tree():
+    rep = client.post("/api/repertoires/new", json={"name": "My London", "color": "white"}).json()
+    rid = rep["id"]
+    assert rep["lines"] == 0
+    full = client.get(f"/api/repertoires/{rid}").json()
+    assert len(full["tree"]["nodes"]) == 1  # just the start position
+    tree = {"roots": [{"fen": chess.STARTING_FEN, "comments": ["My London"], "children": [
+        {"uci": "d2d4", "comments": [], "nags": [], "children": [
+            {"uci": "d7d5", "comments": [], "nags": [], "children": [
+                {"uci": "c1f4", "comments": ["the London"], "nags": [1], "children": []}]},
+            {"uci": "g8f6", "comments": [], "nags": [], "children": [
+                {"uci": "c1f4", "comments": [], "nags": [], "children": []}]},
+        ]},
+    ]}]}
+    saved = client.put(f"/api/repertoires/{rid}/tree", json=tree).json()
+    assert saved["lines"] == 2
+    by_san = {n["san"]: n for n in saved["tree"]["nodes"] if n["san"]}
+    assert by_san["d5"]["children"] and saved["tree"]["nodes"][0]["comments"] == ["My London"]
+    pgn = client.get(f"/api/repertoires/{rid}/pgn").text
+    assert "1. d4 d5 ( 1... Nf6 2. Bf4 ) 2. Bf4 $1 { the London }" in pgn
+    # training stats survive for lines that still exist
+    client.post("/api/training/result", json={"repertoire_id": rid, "line_key": "0:d2d4 d7d5 c1f4", "mistakes": 0})
+    tree["roots"][0]["children"][0]["children"].pop()  # delete 1...Nf6
+    saved = client.put(f"/api/repertoires/{rid}/tree", json=tree).json()
+    assert saved["lines"] == 1 and saved["lines_seen"] == 1
+    bad = {"roots": [{"fen": chess.STARTING_FEN, "comments": [], "children": [{"uci": "e2e5", "children": []}]}]}
+    assert client.put(f"/api/repertoires/{rid}/tree", json=bad).status_code == 400
+    client.delete(f"/api/repertoires/{rid}")

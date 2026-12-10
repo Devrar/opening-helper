@@ -7,6 +7,8 @@ interface Props {
   roots: number[]
   current: number
   onSelect: (id: number) => void
+  /** Right-click on a move (e.g. to open an edit menu). */
+  onContextMenu?: (id: number, x: number, y: number) => void
   checks?: Record<string, CheckResult>
   /** Only flag moves made by this side (your moves). */
   userColor: 'white' | 'black'
@@ -15,7 +17,7 @@ interface Props {
 const FLAG_MARK: Record<string, string> = { inaccuracy: '?!', mistake: '?', blunder: '??' }
 
 /** PGN-style rendering of the repertoire tree: main line inline, variations in parentheses. */
-export function MoveTree({ nodes, roots, current, onSelect, checks, userColor }: Props) {
+export function MoveTree({ nodes, roots, current, onSelect, onContextMenu, checks, userColor }: Props) {
   const moverOf = (n: TreeNode) => (nodes[n.parent!].fen.split(' ')[1] === 'w' ? 'white' : 'black')
 
   const renderMove = (id: number, forceNumber: boolean): ReactNode => {
@@ -34,6 +36,15 @@ export function MoveTree({ nodes, roots, current, onSelect, checks, userColor }:
         <button
           className={`mv${id === current ? ' current' : ''}${flag ? ` flag-${flag}` : ''}`}
           onClick={() => onSelect(id)}
+          onContextMenu={
+            onContextMenu
+              ? (e) => {
+                  e.preventDefault()
+                  onSelect(id)
+                  onContextMenu(id, e.clientX, e.clientY)
+                }
+              : undefined
+          }
           title={title}
         >
           {n.san}

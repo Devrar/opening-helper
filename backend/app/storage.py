@@ -89,6 +89,10 @@ class Storage:
             if color is not None:
                 c.execute("UPDATE repertoires SET color = ? WHERE id = ?", (color, rid))
 
+    def set_pgn(self, rid: int, pgn: str) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE repertoires SET pgn = ? WHERE id = ?", (pgn, rid))
+
     def delete_repertoire(self, rid: int) -> None:
         with self.tx() as c:
             c.execute("DELETE FROM repertoires WHERE id = ?", (rid,))
@@ -142,7 +146,7 @@ class Storage:
 
 @lru_cache(maxsize=64)
 def _parse_cached(pgn: str) -> RepertoireTree:
-    return parse_pgn(pgn)
+    return parse_pgn(pgn, allow_empty=True)
 
 
 def tree_for(row: sqlite3.Row) -> RepertoireTree:

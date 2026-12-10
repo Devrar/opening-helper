@@ -41,4 +41,6 @@ if DIST.exists():
         target = DIST / path
         if path and target.is_file() and DIST in target.resolve().parents:
             return FileResponse(target)
-        return FileResponse(DIST / "index.html")
+        # index.html must never be cached: it names the current (hashed) JS bundle,
+        # and a stale copy keeps running an old version of the app after an update.
+        return FileResponse(DIST / "index.html", headers={"Cache-Control": "no-cache"})

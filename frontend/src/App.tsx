@@ -12,7 +12,14 @@ export default function App() {
   const repMatch = path.match(/^\/rep\/(\d+)/)
   if (repMatch) {
     const node = params.get('node')
-    page = <RepertoirePage key={path + (node ?? '')} id={Number(repMatch[1])} initialNode={node ? Number(node) : null} />
+    page = (
+      <RepertoirePage
+        key={path + (node ?? '')}
+        id={Number(repMatch[1])}
+        initialNode={node ? Number(node) : null}
+        startEditing={params.get('edit') === '1'}
+      />
+    )
   } else if (section === 'train') {
     const reps = (params.get('reps') ?? '').split(',').filter(Boolean).map(Number)
     const node = params.get('node')
