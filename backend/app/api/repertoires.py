@@ -121,14 +121,28 @@ def get_repertoire(rid: int) -> dict:
 
 
 class RepertoirePatch(BaseModel):
-    name: str | None = None
+    name: str | None = Field(default=None, max_length=200)
     color: Color | None = None
+
+
+def _pgn_tag(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
 @router.patch("/{rid}")
 def update_repertoire(rid: int, patch: RepertoirePatch) -> dict:
-    _get_row(rid)
-    get_storage().update_repertoire(rid, patch.name, patch.color)
+    row = _get_row(rid)
+    storage = get_storage()
+    name = None
+    if patch.name is not None:
+        name = patch.name.strip()
+        if not name:
+            raise HTTPException(400, "Name cannot be empty")
+        # Keep the PGN's Event tag in step when it was the old name.
+        old_tag = f'[Event "{_pgn_tag(row["name"])}"]'
+        if old_tag in row["pgn"]:
+            storage.set_pgn(rid, row["pgn"].replace(old_tag, f'[Event "{_pgn_tag(name)}"]'))
+    storage.update_repertoire(rid, name, patch.color)
     return _summary(_get_row(rid))
 
 

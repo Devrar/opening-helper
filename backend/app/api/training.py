@@ -11,7 +11,10 @@ router = APIRouter(prefix="/api/training", tags=["training"])
 
 class NextRequest(BaseModel):
     repertoire_ids: list[int] = Field(min_length=1)
-    exclude: list[str] = []  # "<repertoire id>|<line key>" of recently played lines
+    # "<repertoire id>|<line key>" of the last few lines played: not repeated right away.
+    exclude: list[str] = []
+    # Lines played perfectly in the current round: skipped until all lines are done.
+    done: list[str] = []
     # Only lines going through this node (requires a single repertoire).
     through_node: int | None = None
 
@@ -33,15 +36,18 @@ def next_line(req: NextRequest) -> dict:
         if row is None:
             raise HTTPException(404, f"repertoire {rid} not found")
         cands += candidates(tree_for(row), rid, row["color"], storage.line_stats(rid), req.through_node)
-    chosen = pick(cands, set(req.exclude))
-    if chosen is None:
+    result = pick(cands, set(req.exclude), set(req.done))
+    if result is None:
         raise HTTPException(404, "no trainable lines")
+    chosen = result.candidate
     return {
         "repertoire_id": chosen.repertoire_id,
         "color": chosen.color,
         "line_key": chosen.line.key,
         "nodes": chosen.line.nodes,
         "pool_size": len(cands),
+        "round_complete": result.round_complete,
+        "remaining": result.remaining,
     }
 
 

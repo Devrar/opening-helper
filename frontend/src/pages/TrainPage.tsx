@@ -79,6 +79,9 @@ function Trainer({ repIds, throughNode }: { repIds: number[]; throughNode: numbe
   const [session, setSession] = useState({ lines: 0, perfect: 0, mistakes: 0 })
   const [showExplorer, setShowExplorer] = useState(false)
   const recent = useRef<string[]>([])
+  // Lines played perfectly this round: they wait until every other line has been played.
+  const roundDone = useRef<Set<string>>(new Set())
+  const [round, setRound] = useState({ number: 1, remaining: 0, total: 0 })
   const recorded = useRef(false)
 
   // Load all repertoires of the session once.
@@ -101,9 +104,15 @@ function Trainer({ repIds, throughNode }: { repIds: number[]; throughNode: numbe
     setFeedback(null)
     setShowExplorer(false)
     try {
-      const l = await api.nextLine(repIds, recent.current, throughNode ?? undefined)
+      const l = await api.nextLine(repIds, recent.current, [...roundDone.current], throughNode ?? undefined)
       const tag = `${l.repertoire_id}|${l.line_key}`
-      recent.current = [tag, ...recent.current.filter((t) => t !== tag)].slice(0, Math.min(6, Math.floor(l.pool_size / 2)))
+      if (l.round_complete) roundDone.current = new Set()
+      setRound((r) => ({
+        number: l.round_complete ? r.number + 1 : r.number,
+        remaining: l.remaining,
+        total: l.pool_size,
+      }))
+      recent.current = [tag, ...recent.current.filter((t) => t !== tag)].slice(0, Math.min(2, Math.floor(l.pool_size / 2)))
       recorded.current = false
       setLine(l)
       setNodes(l.nodes)
@@ -152,11 +161,16 @@ function Trainer({ repIds, throughNode }: { repIds: number[]; throughNode: numbe
     if (phase !== 'done' || !line || recorded.current) return
     recorded.current = true
     api.recordResult(line.repertoire_id, lineKey, mistakes).catch(() => {})
+    const tag = `${line.repertoire_id}|${lineKey}`
+    if (mistakes === 0 && !roundDone.current.has(tag)) {
+      roundDone.current.add(tag)
+      setRound((r) => ({ ...r, remaining: Math.max(0, r.remaining - 1) }))
+    }
     setSession((s) => ({ lines: s.lines + 1, perfect: s.perfect + (mistakes === 0 ? 1 : 0), mistakes: s.mistakes + mistakes }))
     setFeedback(
       mistakes === 0
         ? { kind: 'ok', text: 'Line complete — perfect!' }
-        : { kind: 'info', text: `Line complete with ${mistakes} mistake${mistakes === 1 ? '' : 's'}. It will come back soon.` },
+        : { kind: 'info', text: `Line complete with ${mistakes} mistake${mistakes === 1 ? '' : 's'}. It will come back later in this round.` },
     )
   }, [phase, line, lineKey, mistakes])
 
@@ -311,6 +325,11 @@ function Trainer({ repIds, throughNode }: { repIds: number[]; throughNode: numbe
           </div>
         </div>
         <div className="panel session-stats">
+          {round.total > 0 && (
+            <span title="Lines played perfectly are set aside until every line of the round has been played">
+              Round <b>{round.number}</b>: <b>{round.remaining}</b> of {round.total} lines left
+            </span>
+          )}
           <span>
             <b>{session.lines}</b> lines
           </span>

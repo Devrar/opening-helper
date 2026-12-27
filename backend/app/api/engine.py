@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import chess
 import chess.engine
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from .. import services
+from ..live_engine import LiveSession
 from ..storage import get_storage, tree_for
 
 router = APIRouter(prefix="/api", tags=["engine"])
@@ -64,3 +65,32 @@ def cancel_check(job_id: str) -> dict:
         raise HTTPException(404, "job not found")
     job.cancel.set()
     return {"ok": True}
+
+
+@router.websocket("/engine/ws")
+async def live_analysis(ws: WebSocket) -> None:
+    """Streaming analysis: see app/live_engine.py for the message protocol."""
+    await ws.accept()
+
+    async def send(msg: dict) -> None:
+        try:
+            await ws.send_json(msg)
+        except Exception:
+            pass  # client went away; the receive loop below ends the session
+
+    session = LiveSession(send)
+    try:
+        while True:
+            msg = await ws.receive_json()
+            kind = msg.get("type")
+            if kind == "analyse":
+                try:
+                    await session.analyse(str(msg.get("fen", "")), int(msg.get("multipv", 3)), int(msg.get("max_depth", 99)))
+                except FileNotFoundError as exc:
+                    await send({"type": "error", "message": f"Stockfish unavailable: {exc}"})
+            elif kind == "stop":
+                await session.stop()
+    except (WebSocketDisconnect, ValueError):
+        pass
+    finally:
+        await session.close()

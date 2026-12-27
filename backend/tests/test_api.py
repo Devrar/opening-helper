@@ -38,6 +38,16 @@ def test_patch_color(rep_id):
     assert r.json()["color"] == "white"
 
 
+def test_rename():
+    rid = client.post("/api/repertoires/new", json={"name": "Kalashnikov 5. Nf4", "color": "black"}).json()["id"]
+    r = client.patch(f"/api/repertoires/{rid}", json={"name": "  Kalashnikov 5. Nf3 "})
+    assert r.status_code == 200 and r.json()["name"] == "Kalashnikov 5. Nf3"
+    pgn = client.get(f"/api/repertoires/{rid}/pgn").text
+    assert '[Event "Kalashnikov 5. Nf3"]' in pgn and "Nf4" not in pgn
+    assert client.patch(f"/api/repertoires/{rid}", json={"name": "   "}).status_code == 400
+    assert client.get(f"/api/repertoires/{rid}").json()["name"] == "Kalashnikov 5. Nf3"
+
+
 def test_training_flow(rep_id):
     nxt = client.post("/api/training/next", json={"repertoire_ids": [rep_id]}).json()
     assert nxt["color"] == "black" and nxt["pool_size"] == 4
@@ -120,3 +130,27 @@ def test_create_empty_and_save_tree():
     bad = {"roots": [{"fen": chess.STARTING_FEN, "comments": [], "children": [{"uci": "e2e5", "children": []}]}]}
     assert client.put(f"/api/repertoires/{rid}/tree", json=bad).status_code == 400
     client.delete(f"/api/repertoires/{rid}")
+
+
+@pytest.mark.skipif(shutil.which("stockfish") is None, reason="stockfish not installed")
+def test_live_analysis_streams_and_switches():
+    with client.websocket_connect("/api/engine/ws") as ws:
+        ws.send_json({"type": "analyse", "fen": chess.STARTING_FEN, "multipv": 2, "max_depth": 12})
+        depths, done = [], None
+        while done is None:
+            m = ws.receive_json()
+            assert m["type"] == "info" and m["fen"] == chess.STARTING_FEN
+            depths.append(m["depth"])
+            if m["done"]:
+                done = m
+        assert len(depths) > 1 and depths == sorted(depths)  # streamed while deepening
+        assert done["depth"] >= 12 and len(done["lines"]) == 2 and done["lines"][0]["pv_san"]
+        # a new position replaces the running search
+        after_e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        ws.send_json({"type": "analyse", "fen": chess.STARTING_FEN, "multipv": 1, "max_depth": 99})
+        ws.send_json({"type": "analyse", "fen": after_e4, "multipv": 1, "max_depth": 8})
+        while True:
+            m = ws.receive_json()
+            if m["fen"] == after_e4 and m["done"]:
+                break
+        assert m["lines"][0]["pv_san"]

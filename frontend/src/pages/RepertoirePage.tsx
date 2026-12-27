@@ -287,7 +287,13 @@ export function RepertoirePage({ id, initialNode, startEditing }: { id: number; 
       <div className="side-col">
         <div className="panel">
           <div className="rep-head">
-            <h2>{rep.name}</h2>
+            <EditableName
+              name={rep.name}
+              onSave={async (name) => {
+                const r = await api.updateRepertoire(rep.id, { name })
+                setRep((cur) => (cur ? { ...cur, name: r.name } : cur))
+              }}
+            />
             <div className="rep-head-right">
               <SaveIndicator state={saveState} error={saveError} onReload={() => {
                 setUndo([])
@@ -325,7 +331,7 @@ export function RepertoirePage({ id, initialNode, startEditing }: { id: number; 
             >
               Train this branch
             </button>
-            <a className="button ghost" href={`/api/repertoires/${rep.id}/pgn`} download={rep.filename ?? `${rep.name}.pgn`}>
+            <a className="button ghost" href={`/api/repertoires/${rep.id}/pgn`} download={`${rep.name}.pgn`}>
               Download PGN
             </a>
           </div>
@@ -375,7 +381,12 @@ export function RepertoirePage({ id, initialNode, startEditing }: { id: number; 
             if (mv) play(mv)
           }} />
         )}
-        {tab === 'engine' && <EnginePanel fen={fen} onArrows={setEngineArrows} />}
+        {tab === 'engine' && (
+          <EnginePanel fen={fen} onArrows={setEngineArrows} onPlayMove={(uci) => {
+            const mv = moveFromUci(fen, uci)
+            if (mv) play(mv)
+          }} />
+        )}
         {tab === 'check' && (
           <CheckPanel key={checkVersion} rep={rep} linePath={pathToCurrent} onResults={setChecks} onSelect={select}
             disabled={saveState !== 'saved'} />
@@ -652,5 +663,72 @@ function CheckPanel({
       )}
       {job && <p className="small muted">Flagged moves are also marked in the move list above (hover a move to see its eval).</p>}
     </div>
+  )
+}
+
+function EditableName({ name, onSave }: { name: string; onSave: (name: string) => Promise<void> }) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState(name)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const start = () => {
+    setDraft(name)
+    setError(null)
+    setEditing(true)
+  }
+
+  const commit = async () => {
+    const value = draft.trim()
+    if (!value) {
+      setError('Name cannot be empty')
+      return
+    }
+    if (value === name) {
+      setEditing(false)
+      return
+    }
+    setBusy(true)
+    try {
+      await onSave(value)
+      setEditing(false)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!editing) {
+    return (
+      <h2 className="rep-name">
+        <span onDoubleClick={start}>{name}</span>
+        <button className="icon-btn" title="Rename" aria-label="Rename repertoire" onClick={start}>✎</button>
+      </h2>
+    )
+  }
+  return (
+    <form
+      className="rep-name-form"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void commit()
+      }}
+    >
+      <input
+        autoFocus
+        value={draft}
+        maxLength={200}
+        disabled={busy}
+        aria-label="Repertoire name"
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') setEditing(false)
+        }}
+      />
+      <button type="submit" disabled={busy}>Save</button>
+      <button type="button" className="ghost" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
+      {error && <span className="error">{error}</span>}
+    </form>
   )
 }

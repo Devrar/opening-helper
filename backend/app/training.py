@@ -1,14 +1,21 @@
 """Choosing which line to train next.
 
-Lines are picked at random, weighted so that lines you have never seen or
-keep getting wrong come up more often, and lines you know well (long streak
-of perfect attempts) come up less.
+Two mechanisms:
+
+* Within a session, training goes in rounds: a line played perfectly is set
+  aside until every other line has been played (the client sends those as
+  ``done``). Lines with mistakes stay in the round and come back soon, but
+  never immediately (``recent``).
+* Across sessions, a spaced-repetition weight: every perfect streak earns a
+  longer interval (12h, 1d, 2d, 4d, ...). A line that is not due yet is much
+  less likely to be picked; unseen and failed lines come first.
 """
 
 from __future__ import annotations
 
 import random
 import sqlite3
+import time
 from dataclasses import dataclass
 
 from .pgn_tree import Line, RepertoireTree, user_moves_in_line
@@ -22,16 +29,27 @@ class Candidate:
     weight: float
 
 
-def line_weight(stats: sqlite3.Row | None) -> float:
+UNSEEN_WEIGHT = 4.0
+BASE_INTERVAL_H = 12.0
+MAX_STREAK_DOUBLINGS = 8  # longest interval: 12h * 2^7 = 64 days
+
+
+def interval_hours(streak: int) -> float:
+    """How long a line rests after `streak` consecutive perfect attempts."""
+    return BASE_INTERVAL_H * 2 ** (min(streak, MAX_STREAK_DOUBLINGS) - 1)
+
+
+def line_weight(stats: sqlite3.Row | None, now: float | None = None) -> float:
     if stats is None or stats["attempts"] == 0:
-        return 3.0
-    attempts = stats["attempts"]
-    error_rate = 1 - stats["perfect"] / attempts
-    weight = 1.0 + 4.0 * error_rate
-    if stats["streak"] == 0:
-        weight += 1.5  # failed last time: bring it back soon
-    weight /= 1 + min(stats["streak"], 6) * 0.5
-    return max(weight, 0.1)
+        return UNSEEN_WEIGHT
+    error_rate = 1 - stats["perfect"] / stats["attempts"]
+    weight = 1.0 + 3.0 * error_rate
+    streak = stats["streak"]
+    if streak == 0:
+        return weight + 3.0  # failed last time: bring it back soon
+    elapsed_h = ((now or time.time()) - (stats["last_seen"] or 0)) / 3600
+    due = elapsed_h / interval_hours(streak)  # < 1: still resting, > 1: overdue
+    return weight * min(max(due, 0.05), 2.0)
 
 
 def candidates(
@@ -51,9 +69,30 @@ def candidates(
     return out
 
 
-def pick(cands: list[Candidate], exclude: set[str], rng: random.Random | None = None) -> Candidate | None:
-    rng = rng or random.Random()
-    pool = [c for c in cands if f"{c.repertoire_id}|{c.line.key}" not in exclude] or cands
-    if not pool:
+def tag(c: Candidate) -> str:
+    return f"{c.repertoire_id}|{c.line.key}"
+
+
+@dataclass
+class Pick:
+    candidate: Candidate
+    round_complete: bool  # every line was done: the client should start a new round
+    remaining: int  # lines still to play in the current round, including this one
+
+
+def pick(
+    cands: list[Candidate],
+    recent: set[str],
+    done: set[str] = frozenset(),
+    rng: random.Random | None = None,
+) -> Pick | None:
+    if not cands:
         return None
-    return rng.choices(pool, weights=[c.weight for c in pool], k=1)[0]
+    rng = rng or random.Random()
+    todo = [c for c in cands if tag(c) not in done]
+    round_complete = not todo
+    if round_complete:
+        todo = cands
+    pool = [c for c in todo if tag(c) not in recent] or todo
+    chosen = rng.choices(pool, weights=[c.weight for c in pool], k=1)[0]
+    return Pick(chosen, round_complete, len(todo))

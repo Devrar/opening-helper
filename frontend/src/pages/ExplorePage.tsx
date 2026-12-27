@@ -75,7 +75,10 @@ export function ExplorePage() {
             if (mv) play(mv)
           }}
         />
-        <EnginePanel fen={fen} onArrows={setArrows} />
+        <EnginePanel fen={fen} onArrows={setArrows} onPlayMove={(uci) => {
+          const mv = moveFromUci(fen, uci)
+          if (mv) play(mv)
+        }} />
       </div>
     </div>
   )

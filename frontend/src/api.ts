@@ -51,6 +51,8 @@ export interface NextLine {
   line_key: string
   nodes: number[]
   pool_size: number
+  round_complete: boolean
+  remaining: number
 }
 
 export interface ExplorerMove {
@@ -200,8 +202,8 @@ export const api = {
   deleteRepertoire: (id: number) => request<{ ok: boolean }>(`/api/repertoires/${id}`, { method: 'DELETE' }),
   resetStats: (id: number) => request<{ ok: boolean }>(`/api/repertoires/${id}/reset-stats`, { method: 'POST' }),
 
-  nextLine: (repertoire_ids: number[], exclude: string[], through_node?: number) =>
-    request<NextLine>('/api/training/next', json('POST', { repertoire_ids, exclude, through_node })),
+  nextLine: (repertoire_ids: number[], exclude: string[], done: string[], through_node?: number) =>
+    request<NextLine>('/api/training/next', json('POST', { repertoire_ids, exclude, done, through_node })),
   recordResult: (repertoire_id: number, line_key: string, mistakes: number) =>
     request<{ ok: boolean }>('/api/training/result', json('POST', { repertoire_id, line_key, mistakes })),
 
